@@ -111,3 +111,54 @@ diagrams.net (draw.io), using a UML Activity Diagram with two horizontal swimlan
 - [Business Process Diagram](docs/business_process/CreatorPulse_Business_Process.drawio.pdf)
 - [Business Process Explanation](docs/business_process/CreatorPulse_Business_Process_Explanation.pdf)
 
+## Phase II – Data Sourcing, Normalization and Logical Design
+
+### Dataset Source
+
+The project uses the TikTok Videos Dataset from DataHive AI, obtained from Hugging Face.
+
+- **Dataset:** TikTok Videos Dataset
+- **Source:** https://huggingface.co/datasets/datahiveai/Tiktok-Videos
+- **Format:** CSV
+- **Records:** 2,060
+- **Columns:** 14
+- **Licence:** CC BY-NC 4.0
+
+### Data Quality Assessment
+
+The original dataset was inspected to identify missing values, duplicate records, inconsistent values, and data type issues.
+
+- 2,060 records inspected.
+- 14 original columns.
+- No duplicate rows identified.
+- Missing values and other quality issues documented in the dataset card.
+
+The original raw dataset is preserved without modification.
+
+### Normalization and Logical Design
+
+The dataset was analyzed through UNF, 1NF, 2NF, and 3NF.
+
+The final logical database design contains five related entities:
+
+1. CREATORS
+2. PLATFORMS
+3. LOCATIONS
+4. POSTS
+5. POST_METRICS
+
+Creator information is represented using anonymized identifiers in the design documentation.
+
+### Phase II Deliverables
+
+- [Dataset Card](../data/dataset_card.md)
+- [Normalization Document](design/normalization.md)
+- [Data Dictionary](design/data_dictionary.md)
+- ERD: `docs/design/erd.png`
+
+### Tools Used
+
+- Microsoft Excel / CSV inspection
+- diagrams.net
+- GitHub
+- Hugging Face
