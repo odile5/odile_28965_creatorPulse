@@ -31,12 +31,13 @@ The dataset contains one set of performance counts per video. It does not provid
 
 ## 3. Source and Licence
 
-The dataset was obtained from the DataHive AI dataset hosted on Hugging Face.
+- Dataset source: DataHive AI
+- Source URL: https://huggingface.co/datasets/datahiveai/Tiktok-Videos
+- Licence: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+- Licence identifier: CC-BY-NC-4.0
+- Licence information: https://spdx.org/licenses/CC-BY-NC-4.0
 
-Source:
-https://huggingface.co/datasets/datahiveai/Tiktok-Videos
-
-Licence: Not independently verified at the time of documentation. The licence displayed on the dataset page must be checked before redistribution or reuse.
+The licence permits sharing and adaptation for non-commercial purposes, subject to attribution and the other licence conditions.
 
 ## 4. Data Quality Assessment
 
