@@ -109,5 +109,5 @@ diagrams.net (draw.io), using a UML Activity Diagram with two horizontal swimlan
 
 ### Supporting Documents
 - [Business Process Diagram](docs/business_process/CreatorPulse_Business_Process.drawio.pdf)
-- [Business Process Explanation](docs/business_process/business_process_explanation.pdf)
+- [Business Process Explanation](docs/business_process/CreatorPulse_Business_Process_Explanation.pdf)
 
