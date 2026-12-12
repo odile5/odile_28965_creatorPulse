@@ -152,9 +152,9 @@ Creator information is represented using anonymized identifiers in the design do
 ### Phase II Deliverables
 
 - [Dataset Card](data/dataset_card.md)
-- [Normalization Document](design/normalization.md)
-- [Data Dictionary](design/data_dictionary.md)
-- ERD: `docs/design/erd.png`
+- [Normalization Document](docs/design/normalization.md)
+- [Data Dictionary](docs/design/data_dictionary.md)
+- [ERD](docs/design/erd.png)
 
 ### Tools Used
 
