@@ -162,3 +162,58 @@ Creator information is represented using anonymized identifiers in the design do
 - diagrams.net
 - GitHub
 - Hugging Face
+Phase III: Database Environment Setup
+
+This phase focuses on preparing the Oracle database environment.
+
+Activities include:
+
+Creating and configuring the project Pluggable Database (PDB).
+
+Creating the administrative database user.
+
+Creating dedicated data, index, and temporary tablespaces.
+
+Configuring ARCHIVELOG mode.
+
+Verifying the database environment.
+
+Phase IV: Database Design and Implementation
+
+This phase focuses on designing and implementing the relational database.
+
+Activities include:
+
+Developing the Entity Relationship Diagram (ERD).
+
+Identifying entities, attributes, primary keys, and foreign keys.
+
+Applying normalization principles up to Third Normal Form (3NF).
+
+Creating tables and integrity constraints.
+
+Creating indexes and database views.
+
+Loading and cleaning the TikTok dataset.
+
+Testing constraints, relationships, and data integrity.
+
+Phase V: PL/SQL Programming and Analytics
+
+This phase focuses on implementing database programming and analytical functionality.
+
+Activities include:
+
+Developing stored procedures and functions.
+
+Creating PL/SQL packages.
+
+Implementing explicit cursors and bulk processing.
+
+Using analytical window functions.
+
+Applying exception handling.
+
+Managing transactions using COMMIT, ROLLBACK, and SAVEPOINT.
+
+Testing PL/SQL objects and their expected behavior.
