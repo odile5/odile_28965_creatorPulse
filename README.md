@@ -1,177 +1,242 @@
- # CreatorPulse Phase V — PL/SQL Implementation & Documentation (`plsql/README.md`)
+ # CreatorPulse: Social Media Content Performance Tracker
 
-## Project Information
-* **Project:** CreatorPulse: Social Media Content Performance Tracker
-* **Student:** Odile
-* **Student ID:** `28965`
-* **Group:** Wednesday Group C
-* **Course:** INSY 8311
-* **Instructor:** Eric Maniraguha
-* **Database Environment:** Oracle Database 26ai Free | **PDB:** `WED_28965_ODILE_CP_DB` | **Schema:** `ODILE_ADMIN`
-* **Tablespaces:** `CREATORPULSE_DATA` (tables) and `CREATORPULSE_IDX` (indexes)
+**Course:** INSY 8311 – Database Development with PL/SQL  
+**Student:** Odile IRIHO  
+**Student ID:** 28965  
+**Group:** Wednesday Group C  
+**Instructor:** Eric Maniraguha  
+**Database:** Oracle Database 26ai Free  
+**PDB:** `WED_28965_ODILE_CP_DB`  
+**Schema:** `ODILE_ADMIN`
 
----
-
-## Overview of Phase V
-Phase V builds the procedural and analytical PL/SQL layer on top of the five normalized Phase IV tables (`CREATORS`, `PLATFORMS`, `LOCATIONS`, `POSTS`, `POST_METRICS`). It provides:
-* Four standalone PL/SQL procedures (`prc_register_creator`, `prc_add_post`, `prc_log_metrics`, `prc_register_creator_and_post`) demonstrating `IN`, `OUT`, and `IN OUT` parameters, predefined and user-defined exceptions, and `SAVEPOINT` / `ROLLBACK` recovery.
-* Four standalone PL/SQL functions (`fn_engagement_rate`, `fn_share_ratio`, `fn_duration_bucket`, `fn_lookup_creator_id`) that handle `NULL` values and division by zero safely without zero-filling missing metrics.
-* One PL/SQL package (`creatorpulse_pkg` specification and body) encapsulating post interaction totals (`total_interactions_for_post`), play-threshold counts (`refresh_high_play_summary`), and a private helper (`priv_normalize_threshold`).
-* Bulk processing (`04_bulk_processing.sql`) using an explicit cursor (`c_metrics`), `BULK COLLECT ... LIMIT`, and `FORALL` inside a rollback savepoint.
-* Window analytics (`05_window_analytics.sql`) using `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, `SUM OVER`, and `PARTITION BY`.
-* Compilation verification (`07_compile_verification.sql`), a test suite (`06_plsql_test_suite.sql`), and a test log (`test_results.md`).
+**GitHub Repository:** https://github.com/odile5/odile_28965_creatorPulse
 
 ---
 
-## Execution Order of All Scripts
-Run all scripts as `ODILE_ADMIN` in PDB `WED_28965_ODILE_CP_DB`:
+## 1. Project Overview
 
-1. `Phase_IV/database/ddl/01_create_tables.sql` — Creates `stg_tiktok_posts` and the five core tables (`CREATORS`, `PLATFORMS`, `LOCATIONS`, `POSTS`, `POST_METRICS`) in `CREATORPULSE_DATA`.
-2. `Phase_IV/database/ddl/02_constraints.sql` — Adds primary keys, unique keys, non-negative check constraints, and foreign keys (`CREATORS -> POSTS` `ON DELETE SET NULL`; `PLATFORMS -> POSTS` `NO ACTION`; `LOCATIONS -> POSTS` `NO ACTION`; `POSTS -> POST_METRICS` `ON DELETE CASCADE`).
-3. `Phase_IV/database/ddl/03_indexes.sql` — Creates indexes in `CREATORPULSE_IDX`.
-4. `Phase_IV/database/ddl/04_views.sql` — Creates `v_post_performance`, `v_creator_summary`, and `v_location_performance`.
-5. `Phase_IV/database/dml/05_staging_load.sql` — Truncates `stg_tiktok_posts` prior to manually importing `train.csv`.
-6. `Phase_IV/database/dml/06_clean.sql` — Creates `v_stg_cleaned` with trimmed values, preserved `NULL` metrics, safe handling of zero timestamps/durations, and `SHA256` creator anonymization.
-7. `Phase_IV/database/dml/07_load_tables.sql` — Loads parent tables (`PLATFORMS`, `LOCATIONS`, `CREATORS`) before `POSTS` and `POST_METRICS`, then issues `COMMIT`.
-8. `Phase_IV/database/tests/08_constraint_tests.sql`, `09_cascade_tests.sql`, and `10_validation.sql` — Validates constraints, delete rules, and row counts.
-9. `Phase_IV/queries/reporting_queries.sql` and `Phase_IV/queries/analysis_queries.sql` — Runs reporting and execution-plan queries.
-10. `Phase_V/plsql/procedures/01_creatorpulse_procedures.sql` — Creates the four standalone procedures.
-11. `Phase_V/plsql/functions/02_creatorpulse_functions.sql` — Creates the four standalone functions.
-12. `Phase_V/plsql/packages/03_creatorpulse_pkg.sql` — Creates `creatorpulse_pkg` specification and body.
-13. `Phase_V/plsql/07_compile_verification.sql` — Queries `user_objects` and `user_errors` to check compilation status.
-14. `Phase_V/plsql/analytics/04_bulk_processing.sql` — Runs the explicit cursor + `BULK COLLECT` + `FORALL` batch test.
-15. `Phase_V/plsql/analytics/05_window_analytics.sql` — Runs the three window-function queries.
-16. `Phase_V/tests/06_plsql_test_suite.sql` — Executes the PL/SQL functional, boundary, invalid-input, and rollback tests.
+CreatorPulse is an academic database project designed to organize and analyse social media post-performance data. It focuses on helping content creators and social media managers review post metrics such as views, likes, comments, shares, reposts and saves.
 
----
+The project uses an Oracle relational database and PL/SQL to structure the data, apply business logic, support reporting and perform analytics. The initial dataset represents TikTok videos. It is a sample dataset, not a live connection to TikTok or a real-time monitoring service.
 
-## Explanation of Procedures, Functions, Package & Analytics Queries
+## 2. Problem Statement
 
-### Procedures (`01_creatorpulse_procedures.sql`)
-* `prc_register_creator(p_anon_hash IN, p_creator_id OUT, p_status_msg OUT)` — Validates that `p_anon_hash` is at least 16 trimmed characters (raising `e_invalid_hash` otherwise), returns an existing `creator_id` if present, or inserts a new row into `CREATORS`.
-* `prc_add_post(p_video_id IN, p_post_url IN, p_platform_code IN, p_creator_id IN, p_location_code IN, p_duration_sec IN, p_description IN, p_post_id IN OUT, p_status_msg OUT)` — Rejects negative or `NULL` `duration_sec` via `e_bad_duration`, resolves `platform_id` from `PLATFORMS` and optional `location_id` from `LOCATIONS`, and inserts into `POSTS` while returning `p_post_id`.
-* `prc_log_metrics(p_post_id IN, p_play_count IN, p_digg_count IN, p_comment_count IN, p_share_count IN, p_repost_count IN, p_collect_count IN, p_metric_id OUT, p_status_msg OUT)` — Rejects negative metric values via `e_negative_metric`, confirms `p_post_id` exists in `POSTS`, and inserts a snapshot into `POST_METRICS` while preserving `NULL` metric values.
-* `prc_register_creator_and_post(p_anon_hash IN, p_video_id IN, p_post_url IN, p_platform_code IN, p_duration_sec IN, p_creator_id IN OUT, p_post_id OUT, p_status_msg OUT)` — Sets `SAVEPOINT sp_bundle_start`, calls `prc_register_creator` and `prc_add_post`, and rolls back to `sp_bundle_start` (`ROLLBACK TO SAVEPOINT sp_bundle_start`) if either step fails (`e_step_failed` or `OTHERS`).
+Creators can receive several performance measures for each post, but these measures are difficult to compare consistently when data is scattered across files or tracked manually. Missing values, inconsistent formats and disconnected records can also make analysis less reliable.
 
-### Functions (`02_creatorpulse_functions.sql`)
-* `fn_engagement_rate(p_diggs, p_comments, p_shares, p_plays)` — Returns `ROUND((NVL(p_diggs,0) + NVL(p_comments,0) + NVL(p_shares,0)) / p_plays, 6)`, or `NULL` when `p_plays` is `NULL` or `<= 0`.
-* `fn_share_ratio(p_shares, p_plays)` — Returns `ROUND(NVL(p_shares,0) / p_plays, 6)`, or `NULL` when `p_plays` is `NULL` or `<= 0`.
-* `fn_duration_bucket(p_duration_sec)` — Classifies durations into `'UNKNOWN_OR_ZERO'` (`NULL` or `<= 0`), `'MICRO_UNDER_15S'` (`< 15`), `'SHORT_15_TO_60S'` (`15..60`), or `'LONG_OVER_60S'` (`> 60`).
-* `fn_lookup_creator_id(p_anon_hash)` — Returns the matching `creator_id` from `CREATORS`, or `NULL` when blank/not found (`NO_DATA_FOUND` / `TOO_MANY_ROWS`).
+CreatorPulse addresses this academic use case by designing a normalized database, loading and validating a sample dataset, and developing database-side procedures, functions, packages and analytical queries.
 
-### Package (`03_creatorpulse_pkg.sql`)
-* **Specification (`creatorpulse_pkg`):** Declares `e_invalid_threshold`, function `total_interactions_for_post(p_post_id IN NUMBER) RETURN NUMBER`, and procedure `refresh_high_play_summary(p_min_plays IN NUMBER, p_rows_found OUT NUMBER, p_status_msg OUT VARCHAR2)`.
-* **Body (`creatorpulse_pkg`):** Implements private helper `priv_normalize_threshold(p_val IN NUMBER) RETURN NUMBER` (converts `NULL` threshold to `0`), `total_interactions_for_post` (sums `digg_count + comment_count + share_count` safely with `NVL` across `POST_METRICS`), and `refresh_high_play_summary` (raises `e_invalid_threshold` if normalized threshold `< 0` and counts rows where `play_count >= v_thresh`).
+## 3. Objectives
 
-### Bulk Processing & Window Analytics (`04_bulk_processing.sql`, `05_window_analytics.sql`)
-* **Explicit cursor & bulk processing (`04_bulk_processing.sql`):** Declares cursor `c_metrics` over `POST_METRICS`, fetches batches of `500` rows (`c_limit`) into `v_ids` and `v_reposts` using `BULK COLLECT ... LIMIT`, increments `v_reposts(idx)` in memory, executes a batched `FORALL` `UPDATE` on `repost_count`, and rolls back to `sp_bulk_test` so the test run does not mutate stored data.
-* **Window analytics (`05_window_analytics.sql`):**
-  1. Regional post ranking (`RANK()` and `DENSE_RANK()` `OVER (PARTITION BY l.location_code ORDER BY pm.play_count DESC NULLS LAST)`).
-  2. Sequential post comparison (`LAG(pm.play_count)` and `LEAD(pm.play_count)` `OVER (ORDER BY p.posted_at NULLS LAST, p.post_id)`).
-  3. Cumulative creator plays (`SUM(NVL(pm.play_count, 0)) OVER (PARTITION BY c.creator_id ORDER BY p.posted_at NULLS LAST, p.post_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`).
+- Store post, creator, platform, location and performance information in a structured relational database.
+- Apply normalization and integrity constraints to reduce duplication and protect data quality.
+- Clean and load the supplied dataset into Oracle.
+- Use PL/SQL procedures, functions and packages to implement reusable database operations.
+- Use SQL analytics to rank and compare post performance.
+- Develop database security, auditing and an interactive interface as later project components.
 
----
+## 4. Dataset and Data Handling
 
-## Part 1: Design Questions (Answers 1–8)
+**Dataset:** DataHive AI, *TikTok Video Analytics Dataset*  
+**Source:** https://huggingface.co/datasets/datahiveai/Tiktok-Videos  
+**Licence stated in dataset documentation:** Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0). Review the source and licence terms before reuse.
 
-### 1. Business problems solved & why logic lives in the database
-* `prc_register_creator` prevents duplicate anonymized creator rows and enforces minimum hash length before inserting into `CREATORS`.
-* `prc_add_post` enforces non-negative durations and resolves foreign keys (`PLATFORMS`, `LOCATIONS`) when inserting into `POSTS`.
-* `prc_log_metrics` validates non-negative metric counts and checks that the parent `post_id` exists in `POSTS` before inserting into `POST_METRICS`.
-* `prc_register_creator_and_post` keeps creator + post creation atomic via a savepoint.
-* `fn_engagement_rate`, `fn_share_ratio`, and `fn_duration_bucket` standardize engagement ratios and duration buckets across queries and reports, while `fn_lookup_creator_id` resolves creator IDs from anonymized hashes.
-* Placing this logic in Oracle keeps validation, referential checks, and ratio/bucket rules consistent regardless of which client or script queries `ODILE_ADMIN`.
+**Raw file:** `data/raw/train.csv`  
+**Dataset card:** [data/dataset_card.md](data/dataset_card.md)
 
-### 2. Avoiding breakage when column data types or sizes change later
-* Subprogram parameters and local variables use `%TYPE` anchors on base columns (for example, `creators.anon_creator_hash%TYPE`, `creators.creator_id%TYPE`, `posts.post_id%TYPE`, `posts.video_id%TYPE`, `posts.post_url%TYPE`, `posts.duration_sec%TYPE`, `posts.description_text%TYPE`, `post_metrics.metric_id%TYPE`, `post_metrics.play_count%TYPE`, and `post_metrics.repost_count%TYPE`), and bulk collection types use `%TYPE` on `post_metrics.metric_id%TYPE` and `post_metrics.repost_count%TYPE`.
-* When a column's precision or length changes in `POSTS`, `POST_METRICS`, or `CREATORS`, `%TYPE` declarations adapt automatically upon recompilation.
+The project copy contains **2,060 records and 14 columns**, approximately 419 KB. Each record represents one TikTok video and includes post metadata and performance counts.
 
-### 3. Values that might change in the future & avoiding hardcoded values
-* Surrogate primary/foreign keys (`creator_id`, `platform_id`, `location_id`, `post_id`, `metric_id`) are never hardcoded; `prc_add_post` and `07_load_tables.sql` look up `platform_id` and `location_id` dynamically by code (`platform_code`, `location_code`), and `fn_lookup_creator_id` looks up `creator_id` by `anon_creator_hash`.
-* `04_bulk_processing.sql` uses a named constant `c_limit CONSTANT PLS_INTEGER := 500` rather than a magic number in `LIMIT`.
-* Platform/duration thresholds and status strings remain centralized inside subprograms rather than scattered across callers, while `p_min_plays` in `creatorpulse_pkg.refresh_high_play_summary` is passed as an `IN` parameter.
+The raw CSV is retained as the source file. The dataset card records quality checks, missing values and known limitations. Some metrics and metadata are missing, all non-missing repost counts are zero, and some records have zero timestamps or durations. Missing metrics must not automatically be interpreted as zero engagement.
 
-### 4. Oracle errors raised & how they are converted into readable messages
-* **User-defined exceptions:**
-  * `e_invalid_hash` in `prc_register_creator` -> `'ERROR: Creator hash must be at least 16 characters.'`
-  * `e_bad_duration` in `prc_add_post` -> `'ERROR: Duration must be non-negative.'`
-  * `e_negative_metric` in `prc_log_metrics` -> `'ERROR: Metric counts cannot be negative.'`
-  * `e_step_failed` in `prc_register_creator_and_post` -> `'ROLLED BACK TO SAVEPOINT: ' || v_msg`
-  * `creatorpulse_pkg.e_invalid_threshold` in `refresh_high_play_summary` -> `'ERROR: Minimum play threshold cannot be negative.'`
-* **Predefined exceptions:**
-  * `NO_DATA_FOUND` in `prc_register_creator` (treated as a branch to insert a new creator), `prc_add_post` (`'ERROR: Platform code not found.'` or optional location fallback to `NULL`), `prc_log_metrics` (`'ERROR: Post ID does not exist.'`), `fn_lookup_creator_id` (returns `NULL`), and `creatorpulse_pkg.total_interactions_for_post` (returns `0`).
-  * `DUP_VAL_ON_INDEX` in `prc_add_post` -> `'ERROR: Duplicate video_id or post_url.'`
-  * `TOO_MANY_ROWS` in `fn_lookup_creator_id` -> returns `NULL`.
-  * `ZERO_DIVIDE` and `VALUE_ERROR` in `fn_engagement_rate` and `fn_share_ratio` -> return `NULL`.
-  * `OTHERS` in procedures and `refresh_high_play_summary` -> formats `'ERROR: ' || SQLERRM` (or `'ROLLED BACK TO SAVEPOINT: ' || SQLERRM`).
+Creator identifiers are treated as identifying information. Derived database and reporting examples use pseudonymous creator references rather than publishing creator usernames.
 
-### 5. Where `COMMIT` happens and why
-* In Phase V subprograms (`01_creatorpulse_procedures.sql`, `02_creatorpulse_functions.sql`, `03_creatorpulse_pkg.sql`), procedures and functions do **not** issue `COMMIT` inside individual steps.
-* Leaving `COMMIT` to the calling program (as shown in `06_plsql_test_suite.sql`, which uses `ROLLBACK` for test isolation and notes caller-controlled `COMMIT`) allows multi-step operations like `prc_register_creator_and_post` to roll back cleanly to `sp_bundle_start` if a step fails without prematurely committing partial work. (By contrast, Phase IV's batch load script `07_load_tables.sql` issues a single `COMMIT` at the end of the full initial load.)
+## 5. Business Process and Database Design
 
-### 6. Window-function insights & business decisions for CreatorPulse
-* **Query 1 (`RANK` and `DENSE_RANK` partitioned by `l.location_code`):** Shows how posts rank by `play_count` within each region and whether multiple posts tie (`RANK` skips ranks after ties; `DENSE_RANK` does not). Helps decide whether regional spotlights pick a single #1 post or include tied co-leaders.
-* **Query 2 (`LAG` and `LEAD` ordered by `p.posted_at NULLS LAST, p.post_id`):** Compares each post's `play_count` against the immediately preceding and following posts in sequence. Helps decide when posting cadence or format shifts are gaining momentum vs. losing views.
-* **Query 3 (`SUM OVER` partitioned by `c.creator_id`):** Tracks cumulative plays across a creator's sequential posts (`ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`). Helps distinguish consistent creators from one-off viral spikes when selecting ongoing collaborators.
+### Business Process
 
-### 7. Proving every created database object compiled without errors
-* Run `Phase_V/plsql/07_compile_verification.sql` in `ODILE_ADMIN` (`WED_28965_ODILE_CP_DB`), which queries `user_objects` (`object_name`, `object_type`, `status`, `last_ddl_time`) for `PROCEDURE`, `FUNCTION`, `PACKAGE`, and `PACKAGE BODY` and queries `user_errors` (`name`, `type`, `line`, `position`, `text`) for any compiler errors.
-* Compilation is only proven once `07_compile_verification.sql` is actually executed in Oracle and shows `status = 'VALID'` with zero rows in `user_errors`.
+The business-process documentation is in `docs/business_process/`:
 
-### 8. Naming conventions & why they are used
-* **Tables & views:** Plural nouns for core tables (`creators`, `platforms`, `locations`, `posts`, `post_metrics`), `stg_` prefix for staging (`stg_tiktok_posts`), and `v_` prefix for views (`v_post_performance`, `v_creator_summary`, `v_location_performance`, `v_stg_cleaned`).
-* **Procedures & functions:** `prc_` prefix for procedures (`prc_register_creator`, `prc_add_post`, `prc_log_metrics`, `prc_register_creator_and_post`) and `fn_` prefix for standalone functions (`fn_engagement_rate`, `fn_share_ratio`, `fn_duration_bucket`, `fn_lookup_creator_id`) so callers immediately distinguish actions from return-value expressions.
-* **Packages & private helpers:** `_pkg` suffix for packages (`creatorpulse_pkg`) and `priv_` prefix for private body helpers (`priv_normalize_threshold`) to signal internal visibility.
-* **Cursors, exceptions, parameters & variables:** `c_` for cursors (`c_metrics`), `e_` for exceptions (`e_invalid_hash`, `e_bad_duration`, `e_negative_metric`, `e_step_failed`, `e_invalid_threshold`), `p_` for parameters (`p_anon_hash`, `p_post_id`, `p_status_msg`), and `v_` / `c_` for local variables and constants (`v_creator_id`, `v_msg`, `c_limit`).
+- [CreatorPulse Business Process Diagram (PDF)](docs/business_process/CreatorPulse_Business_Process.drawio.pdf)
+- [Business Process Explanation (PDF)](docs/business_process/CreatorPulse_Business_Process_Explanation.pdf)
 
----
+The PDF diagram is the version currently stored in this repository. An editable draw.io source file is not currently included.
 
-## Part 2: Testing Questions (Answers 1–5)
+### Database Design
 
-### 1. Which normal inputs should succeed, and do they?
-* `06_plsql_test_suite.sql` tests normal inputs for `prc_register_creator` (32-character hash `'11223344556677889900AABBCCDDEEFF'`), `prc_add_post` (duration `18` for `'V5_TEST_VID_01'`), `prc_log_metrics` (`500` plays, `40` diggs, `5` comments, `3` shares, `0` reposts, `10` collects), `fn_engagement_rate` (`10, 5, 5, 200`), `fn_share_ratio` (`25, 500`), `fn_duration_bucket` (`10`, `30`, `120`), `fn_lookup_creator_id` (registered hash), and `creatorpulse_pkg` (`total_interactions_for_post` and `refresh_high_play_summary(50, ...)`).
-* Whether they succeed in practice depends on executing `06_plsql_test_suite.sql` in `WED_28965_ODILE_CP_DB` as `ODILE_ADMIN`; no execution results are claimed here prior to running the script.
+The design documents are in `docs/design/`:
 
-### 2. Which boundary and edge cases are tested, and how does the code behave?
-* **Division by zero & `NULL` plays:** `fn_engagement_rate(..., 0)`, `fn_engagement_rate(..., NULL)`, `fn_share_ratio(..., 0)`, and `fn_share_ratio(..., NULL)` return `NULL` without raising `ZERO_DIVIDE`.
-* **Duration boundaries:** `fn_duration_bucket(NULL)` and `fn_duration_bucket(0)` return `'UNKNOWN_OR_ZERO'`; `prc_add_post` with `duration_sec = 0` is permitted by `chk_posts_duration_nonneg` (`>= 0`).
-* **Nullable/missing metrics & creator IDs:** `prc_log_metrics` with `NULL` metric counts inserts `NULL`s rather than `0`s; `fn_lookup_creator_id(NULL)` and unknown hashes return `NULL`.
+- [Entity Relationship Diagram](docs/design/erd.png)
+- [Data Dictionary](docs/design/data_dictionary.md)
+- [Normalization Explanation](docs/design/normalization.md)
 
-### 3. Which invalid inputs are rejected, and what errors are raised?
-* `prc_register_creator('BAD', ...)` is rejected by the length `< 16` check raising `e_invalid_hash` and returning `'ERROR: Creator hash must be at least 16 characters.'`.
-* `prc_add_post` with `duration_sec = -1` raises `e_bad_duration` (`'ERROR: Duration must be non-negative.'`), and a duplicate `video_id` raises `DUP_VAL_ON_INDEX` (`'ERROR: Duplicate video_id or post_url.'`).
-* `prc_log_metrics` with `play_count = -5` raises `e_negative_metric` (`'ERROR: Metric counts cannot be negative.'`).
-* `creatorpulse_pkg.refresh_high_play_summary(-10, ...)` raises `e_invalid_threshold` (`'ERROR: Minimum play threshold cannot be negative.'`).
+The relational design separates creator, platform and location reference data from post records and their performance metrics. The data dictionary documents columns, data types, keys and relationships.
 
-### 4. How are expected and actual results recorded and compared?
-* `06_plsql_test_suite.sql` prints labeled `DBMS_OUTPUT.PUT_LINE` messages for each test case, and `Phase_V/tests/test_results.md` provides a test matrix with `Target Object`, `Test Case Type`, `Input Scenario`, `Expected Result`, and `Actual Result (Run in SQL Developer)`.
-* After running `06_plsql_test_suite.sql` in SQL Developer, copy the actual `DBMS_OUTPUT` / query output into `Phase_V/tests/test_results.md` and compare it directly against each `Expected Result` to mark `PASS` or `FAIL`.
+## 6. Oracle Database Environment
 
-### 5. How does the rollback test prove that data remains unchanged after a transaction fails part-way?
-* In `prc_register_creator_and_post`, `SAVEPOINT sp_bundle_start` is created before calling `prc_register_creator` and `prc_add_post`. When `prc_add_post` fails (for example, due to duplicate `video_id` `'V5_TEST_VID_01'` in `06_plsql_test_suite.sql`), `e_step_failed` executes `ROLLBACK TO SAVEPOINT sp_bundle_start`, undoing any creator row inserted earlier in that bundle call, and the outer test block finishes with `ROLLBACK` so uncommitted test changes do not persist.
+The project database environment is:
 
----
+- Oracle Database 26ai Free
+- Pluggable database: `WED_28965_ODILE_CP_DB`
+- Project schema: `ODILE_ADMIN`
+- Data tablespace: `CREATORPULSE_DATA`
+- Index tablespace: `CREATORPULSE_IDX`
+- Temporary tablespace: `CREATORPULSE_TEMP`
 
- *
+Database setup scripts are in `database/setup/`:
 
-| Test ID & Target | Case Type | Input Scenario | Expected Result | Actual Result | Status |
-|---|---|---|---|---|---|
-| `T01` `prc_register_creator` | Invalid | `'BAD'` (length < 16) | `p_creator_id` is `NULL`; message starts with `ERROR:` | Pending Oracle execution | Pending |
-| `T02` `prc_register_creator` | Normal | Valid 32-char hash `'11223344556677889900AABBCCDDEEFF'` | Returns `creator_id` and `CREATED:` or `EXISTS:` message | Pending Oracle execution | Pending |
-| `T03` `prc_add_post` | Invalid | `p_duration_sec = -1` | `p_post_id` is `NULL`; message `'ERROR: Duration must be non-negative.'` | Pending Oracle execution | Pending |
-| `T04` `prc_add_post` | Boundary | `p_duration_sec = 0` (`'V5_ZERO_DUR'`) | Inserts post with `duration_sec = 0` and returns `post_id` | Pending Oracle execution | Pending |
-| `T05` `prc_add_post` | Normal | `'V5_TEST_VID_01'`, `'TIKTOK'`, `p_duration_sec = 18` | Inserts post and returns `post_id` | Pending Oracle execution | Pending |
-| `T06` `prc_log_metrics` | Invalid | `p_play_count = -5` | `p_metric_id` is `NULL`; message `'ERROR: Metric counts cannot be negative.'` | Pending Oracle execution | Pending |
-| `T07` `prc_log_metrics` | Boundary | All metric counts `NULL` | Inserts row with `NULL` metrics (not `0`) and returns `metric_id` | Pending Oracle execution | Pending |
-| `T08` `prc_log_metrics` | Normal | Valid `post_id` and non-negative metrics | Inserts snapshot and returns `metric_id` | Pending Oracle execution | Pending |
-| `T09` `fn_engagement_rate` | Boundary | `p_plays = 0` and `p_plays = NULL` | Returns `NULL` without `ZERO_DIVIDE` | Pending Oracle execution | Pending |
-| `T10` `fn_engagement_rate` | Normal | `10, 5, 5, 200` | Returns `0.1` | Pending Oracle execution | Pending |
-| `T11` `fn_share_ratio` | Boundary / Normal | `p_shares=25, p_plays=0/NULL` vs `p_shares=25, p_plays=500` | Returns `NULL` for `0`/`NULL` plays; `0.05` for `500` plays | Pending Oracle execution | Pending |
-| `T12` `fn_duration_bucket` | Boundary / Normal | `NULL`, `0`, `10`, `30`, `120` | `'UNKNOWN_OR_ZERO'`, `'UNKNOWN_OR_ZERO'`, `'MICRO_UNDER_15S'`, `'SHORT_15_TO_60S'`, `'LONG_OVER_60S'` | Pending Oracle execution | Pending |
-| `T13` `fn_lookup_creator_id` | Boundary / Normal | `NULL`, unknown hash, and registered hash | Returns `NULL` for `NULL`/unknown; returns `creator_id` for registered hash | Pending Oracle execution | Pending |
-| `T14` `creatorpulse_pkg` | Normal / Invalid | `total_interactions_for_post`, `refresh_high_play_summary(50)`, and `refresh_high_play_summary(-10)` | Returns interaction sum, row count for `>= 50`, and threshold error for `-10` | Pending Oracle execution | Pending |
-| `T15` `prc_register_creator_and_post` | Rollback | Duplicate `video_id` `'V5_TEST_VID_01'` after creator step | Rolls back to `sp_bundle_start`; message starts with `ROLLED BACK TO SAVEPOINT:` | Pending Oracle execution | Pending |
+1. `01_create_pdb.sql`
+2. `02_create_user.sql`
+3. `03_tablespaces.sql`
+4. `04_archive_log.sql`
+5. `05_verify.sql`
 
----
+Run the PDB creation script from the appropriate container as a suitably privileged database administrator. Run user and tablespace setup in the correct container, following the comments in each script. Do not commit database passwords or other credentials to GitHub.
 
- 
+## 7. Project Implementation and Script Order
+
+Use the following order when building the database from the repository. Check each script's header and connection requirements before running it. Run scripts in SQL Developer or SQL*Plus while connected to the intended database and schema.
+
+### Phase III: Database Setup
+
+Run the five setup scripts listed in Section 6. The repository also contains Phase III evidence in `screenshots/phase3/`.
+
+### Phase IV: Schema, Constraints, Indexes, Views and Data Loading
+
+Run the scripts in this order:
+
+1. `database/setup/ddl/01_create_tables.sql`
+2. `database/setup/ddl/02_constraints.sql`
+3. `database/setup/ddl/03_indexes.sql`
+4. `database/setup/ddl/04_views.sql`
+5. `database/setup/dml/05_staging_load.sql`
+6. Import the raw CSV into the staging table using the import method described in the script and project instructions.
+7. `database/setup/dml/06_clean.sql`
+8. `database/setup/dml/07_load_tables.sql`
+
+Then run the scripts in `database/setup/tests/`:
+
+- `08_constraint_tests.sql`
+- `09_cascade_tests.sql`
+- `10_validation.sql`
+
+Reporting and analysis queries are in `queries/`.
+
+### Phase V: PL/SQL and Analytics
+
+After the Phase IV tables and data are available, run:
+
+1. `plsql/procedures/01_creatorpulse_procedures.sql`
+2. `plsql/functions/02_creatorpulse_functions.sql`
+3. `plsql/packages/03_creatorpulse_pkg.sql`
+4. `plsql/07_compile_verification.sql`
+5. `plsql/analytics/04_bulk_processing.sql`
+6. `plsql/analytics/05_window_analytics.sql`
+7. `tests/06_plsql_test_suite.sql`
+
+The Phase V design explanations are in `plsql/README.md`. Test cases and their recorded status are in `tests/test_results.md`. A test marked pending must be executed in Oracle before it can be reported as passed.
+
+## 8. PL/SQL Features
+
+The Phase V implementation files in this repository include:
+
+- Standalone procedures for creator registration, post creation and metric logging.
+- Functions for engagement-related calculations, share ratios, duration classification and creator lookup.
+- A package for grouped post-interaction and play-threshold operations.
+- Explicit cursor processing with `BULK COLLECT` and `FORALL`.
+- Analytical queries using ranking, `LAG`, `LEAD` and cumulative `SUM OVER`.
+- Exception handling and transaction examples using savepoints and rollback.
+
+See `plsql/README.md` for the design explanations and `tests/test_results.md` for the test record. The scripts must be executed in the target Oracle PDB; the presence of source files in GitHub alone does not prove successful compilation or execution.
+
+## 9. Phase VI: Security, Triggers and Auditing
+
+**Status: Not yet documented as implemented in this repository.**
+
+The Phase VI requirement is to enforce restrictions on employee data changes during weekdays and public holidays, record allowed and denied attempts, and demonstrate database security.
+
+The planned work includes:
+
+- A holiday table and audit log.
+- A date-checking function.
+- Simple and compound triggers to enforce the business rule.
+- Tests for allowed and denied operations.
+- Access-control and SQL-injection demonstrations.
+- SQL Trace and TKPROF analysis.
+
+The repository does not currently contain the Phase VI trigger, audit, holiday, security-test or trace deliverables. These items must be implemented and tested before claiming Phase VI completion.
+
+## 10. Phase VII: Innovation and Final Integration
+
+**Status: In progress; not yet evidenced as complete in this repository.**
+
+The selected innovation direction is a Streamlit user interface connected to the Oracle database. The intended interface is to present post-performance information and provide an accessible way to explore the database. It must use the actual project database and must not bypass PL/SQL business rules.
+
+The repository does not currently contain a completed Streamlit application or its implementation evidence. A conceptual screen or static mock-up is not proof of a working database connection.
+
+The final integration work also requires a data-pipeline diagram, updated presentation, final project documentation and a live demonstration. Add these files when they are created and verified:
+
+- `docs/pipeline/data_pipeline.png`
+- `innovation/README.md` and application source files
+- Final presentation in `docs/presentation/`
+- Phase VI report and supporting test/trace evidence
+- Screenshots showing actual execution in the project PDB
+
+## 11. Repository Structure
+
+```text
+odile_28965_creatorPulse/
+├── README.md
+├── data/
+│   ├── dataset_card.md
+│   └── raw/
+│       └── train.csv
+├── database/
+│   └── setup/
+│       ├── 01_create_pdb.sql ... 05_verify.sql
+│       ├── ddl/
+│       ├── dml/
+│       └── tests/
+├── docs/
+│   ├── business_process/
+│   ├── design/
+│   ├── proposal/
+│   ├── presentation/
+│   └── research/
+├── plsql/
+│   ├── procedures/
+│   ├── functions/
+│   ├── packages/
+│   └── analytics/
+├── queries/
+├── screenshots/
+└── tests/
+```
+
+This is the current repository layout, not a claim that every final-phase folder or deliverable has already been added.
+
+## 12. Limitations and Future Work
+
+Current dataset limitations include its TikTok-only scope, missing values, lack of a metric collection timestamp and lack of historical metric snapshots. It is therefore not suitable for measuring real-time growth or changes over time without additional data collection.
+
+Future work includes:
+
+- Complete and verify the weekday/holiday trigger and auditing requirements.
+- Add role-based access controls and demonstrate safe parameterized database access.
+- Build and test the Streamlit interface against the actual Oracle PDB.
+- Add a repeatable pipeline for importing and validating new data.
+- Collect timestamped metric snapshots to support trend analysis.
+- Extend the design to additional platforms only when compatible source data is available.
+- Complete the final pipeline diagram, report, presentation and live demonstration evidence.
+
+## 13. References
+
+DataHive AI. (n.d.). *TikTok Video Analytics Dataset* [Data set]. Hugging Face. https://huggingface.co/datasets/datahiveai/Tiktok-Videos
+
+Oracle. (2026). *Oracle AI Database PL/SQL Language Reference, 26ai*. https://docs.oracle.com/en/database/oracle/oracle-database/26/lnpls/
+
+Trunfio, M., & Rossi, S. (2021). Conceptualising and measuring social media engagement: A systematic literature review. *Italian Journal of Marketing, 2021*, 267–292. https://doi.org/10.1007/s43039-021-00035-8
+
+Wahida, R. M., & Gunarto, M. (2022). Factors driving social media engagement on Instagram: Evidence from an emerging market. *Journal of Global Marketing, 35*(2), 169–191. https://doi.org/10.1080/08911762.2021.1956665
+
+Kemp, S. (2025, February 5). *Digital 2025: Global overview report*. DataReportal. https://datareportal.com/reports/digital-2025-global-overview-report
+
+Meta. (n.d.). *View your insights overview in Meta Business Suite on desktop*. Meta Business Help Center. https://www.facebook.com/business/help/4185855074991336
